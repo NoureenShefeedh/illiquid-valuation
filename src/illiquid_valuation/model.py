@@ -30,11 +30,18 @@ N_RATINGS = 6
 N_SECTORS = 5
 
 
-def _design(df: pd.DataFrame) -> np.ndarray:
+SPECS = ("full", "rating_only", "constant")
+
+
+def _design(df: pd.DataFrame, spec: str = "full") -> np.ndarray:
     r = df["rating_idx"].to_numpy(int)
     s = df["sector_idx"].to_numpy(int)
     tenor = df["tenor"].to_numpy(float)
     rating_oh = np.eye(N_RATINGS)[r]
+    if spec == "constant":
+        return np.ones((len(df), 1))
+    if spec == "rating_only":
+        return rating_oh
     sector_oh = np.eye(N_SECTORS)[s][:, 1:]  # drop one level (rating cols carry the intercept)
     liq = (1.0 - df["liquidity"].to_numpy(float))[:, None]
     return np.hstack([rating_oh, rating_oh * tenor[:, None], sector_oh, liq])
@@ -43,7 +50,13 @@ def _design(df: pd.DataFrame) -> np.ndarray:
 class CompsSpreadModel:
     """Fit on observed trades; predict spread and yield for any bond-date."""
 
-    def __init__(self) -> None:
+    def __init__(self, spec: str = "full", bond_effects: bool = True) -> None:
+        """`spec`/`bond_effects` exist so tests can deliberately MISSPECIFY the
+        model and show conformal coverage survives (only width grows)."""
+        if spec not in SPECS:
+            raise ValueError(f"spec must be one of {SPECS}")
+        self.spec = spec
+        self.use_bond_effects = bond_effects
         self.beta_: np.ndarray | None = None
         self.bond_effect_: dict[int, float] = {}
         self.sigma_e2_: float = float("nan")
@@ -55,7 +68,7 @@ class CompsSpreadModel:
         if len(train) < 50:
             raise ValueError("need at least 50 training trades")
         y = (train["yield_obs"] - train["benchmark_yield"]).to_numpy(float)
-        X = _design(train)
+        X = _design(train, self.spec)
         self.beta_, *_ = np.linalg.lstsq(X, y, rcond=None)
         resid = y - X @ self.beta_
 
@@ -76,7 +89,10 @@ class CompsSpreadModel:
         self.k_ = self.sigma_e2_ / self.sigma_b2_
 
         shrunk = n / (n + self.k_) * mean_r
-        self.bond_effect_ = {int(i): float(b) for i, b in zip(ids, shrunk)}
+        self.bond_effect_ = (
+            {int(i): float(b) for i, b in zip(ids, shrunk)} if self.use_bond_effects else {}
+        )
+        self.raw_bond_mean_ = {int(i): float(m) for i, m in zip(ids, mean_r)}
         return self
 
     # -------------------------------------------------------------- predict
@@ -87,7 +103,7 @@ class CompsSpreadModel:
     def peer_spread(self, df: pd.DataFrame) -> np.ndarray:
         """Comparables-only prediction (what a never-traded bond would get)."""
         self._check()
-        return _design(df) @ self.beta_
+        return _design(df, self.spec) @ self.beta_
 
     def bond_effect(self, df: pd.DataFrame) -> np.ndarray:
         self._check()
