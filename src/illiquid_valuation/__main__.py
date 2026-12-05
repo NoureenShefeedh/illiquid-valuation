@@ -1,45 +1,40 @@
-"""Smoke demo: conformal vs naive Gaussian intervals on fat-tailed data.
+"""End-to-end run on sample data: `make run`.
 
-Placeholder end-to-end run; replaced by the full pipeline as modules land.
+Compares a naive Gaussian band against four split-conformal variants and two
+online (adaptive) variants, out of sample in time, with and without a shock.
+Writes results to outputs/results.csv.
 """
 
 from __future__ import annotations
 
-import numpy as np
+from pathlib import Path
 
-from .conformal import symmetric_interval
+import pandas as pd
 
-ALPHA = 0.10
-SEED = 7
+from .data import ShockConfig
+from .evaluate import run_experiment, summarize
 
-
-def one_trial(seed: int) -> tuple[float, float, float, float]:
-    rng = np.random.default_rng(seed)
-    n = 6000
-    x = rng.uniform(0, 10, n)
-    y = 2.0 * x + rng.standard_t(df=3, size=n)  # fat-tailed noise
-
-    fit, cal, test = slice(0, 2000), slice(2000, 4000), slice(4000, n)
-    slope, intercept = np.polyfit(x[fit], y[fit], 1)
-    pred = slope * x + intercept
-    resid = y - pred
-
-    lo, hi = symmetric_interval(pred[test], resid[cal], ALPHA)
-    conf_cov = float(np.mean((y[test] >= lo) & (y[test] <= hi)))
-    conf_width = float(np.mean(hi - lo))
-
-    sigma = float(np.std(resid[fit]))
-    z = 1.645  # Gaussian 90% two-sided
-    gauss_cov = float(np.mean(np.abs(y[test] - pred[test]) <= z * sigma))
-    return conf_cov, conf_width, gauss_cov, 2 * z * sigma
+SEEDS = range(20)
+SCENARIOS = {
+    "calm market": None,
+    "shock at day 400 (inside the test window)": ShockConfig(day=400),
+}
 
 
 def main() -> None:
-    trials = np.array([one_trial(SEED + s) for s in range(50)])
-    conf_cov, conf_w, gauss_cov, gauss_w = trials.mean(axis=0)
-    print(f"target coverage         : {1 - ALPHA:.3f}  (mean of 50 seeds)")
-    print(f"conformal    cov / width: {conf_cov:.3f} / {conf_w:.2f}")
-    print(f"naive gauss  cov / width: {gauss_cov:.3f} / {gauss_w:.2f}")
+    pd.set_option("display.width", 160)
+    out = Path("outputs")
+    out.mkdir(exist_ok=True)
+    frames = []
+    for alpha in (0.10, 0.05):
+        for name, shock in SCENARIOS.items():
+            res = run_experiment(SEEDS, alpha=alpha, shock=shock)
+            table = summarize(res)
+            print(f"\n=== {name} | target coverage {1 - alpha:.0%} | {len(SEEDS)} seeds ===")
+            print(table.round(3).to_string())
+            frames.append(table.assign(scenario=name, target=1 - alpha).reset_index())
+    pd.concat(frames).to_csv(out / "results.csv", index=False)
+    print(f"\nwrote {out / 'results.csv'}")
 
 
 if __name__ == "__main__":
