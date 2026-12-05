@@ -1,12 +1,14 @@
-"""End-to-end run on sample data: `make run`.
+"""Entry point.
 
-Compares a naive Gaussian band against four split-conformal variants and two
-online (adaptive) variants, out of sample in time, with and without a shock.
-Writes results to outputs/results.csv.
+    python -m illiquid_valuation            # full experiment suite + figures (`make run`)
+    python -m illiquid_valuation quote ...  # price one bond with a calibrated interval
+    python -m illiquid_valuation demo       # quotes for a spread of sample bonds
+    python -m illiquid_valuation bench      # latency / throughput benchmarks
 """
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 import pandas as pd
@@ -22,7 +24,7 @@ SCENARIOS = {
 }
 
 
-def main() -> None:
+def run_all(figures: bool = True) -> None:
     pd.set_option("display.width", 160)
     out = Path("outputs")
     out.mkdir(exist_ok=True)
@@ -58,7 +60,60 @@ def main() -> None:
     pol = pd.DataFrame({name: policy_summary(s, shock=shock) for name, shock in SCENARIOS.items()})
     print(pol.round(3).to_string())
     pol.to_csv(out / "policy_summary.csv")
-    print(f"\nwrote results to {out}/")
+
+    if figures:
+        from .plots import make_all
+
+        make_all(out / "figures")
+        print(f"\nwrote figures to {out / 'figures'}/")
+    print(f"wrote results to {out}/")
+
+
+def main(argv=None) -> None:
+    p = argparse.ArgumentParser(prog="illiquid_valuation", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd")
+    r = sub.add_parser("run", help="full experiment suite (default)")
+    r.add_argument("--no-figures", action="store_true")
+    q = sub.add_parser("quote", help="price one bond")
+    q.add_argument("--rating", required=True)
+    q.add_argument("--sector", required=True)
+    q.add_argument("--tenor", type=float, required=True, help="years to maturity")
+    q.add_argument("--coupon", type=float, required=True, help="annual decimal, e.g. 0.08")
+    q.add_argument("--liquidity", type=float, required=True, help="0 illiquid .. 1 liquid")
+    q.add_argument("--days-since-trade", type=int, default=30)
+    q.add_argument("--alpha", type=float, default=0.10)
+    q.add_argument("--max-price-width", type=float, default=3.0)
+    q.add_argument("--benchmark-yield", type=float, default=None)
+    sub.add_parser("demo", help="quotes for sample bonds")
+    sub.add_parser("bench", help="latency and throughput")
+    args = p.parse_args(argv)
+
+    if args.cmd in (None, "run"):
+        run_all(figures=not getattr(args, "no_figures", False))
+    elif args.cmd == "quote":
+        from .cli import quote_text
+
+        try:
+            print(quote_text(args.rating, args.sector, args.tenor, args.coupon, args.liquidity,
+                             args.days_since_trade, args.alpha, args.max_price_width, args.benchmark_yield))
+        except ValueError as e:
+            p.error(str(e))
+    elif args.cmd == "demo":
+        from .cli import demo_table
+
+        pd.set_option("display.width", 160)
+        print(demo_table().to_string(index=False))
+    elif args.cmd == "bench":
+        from . import bench
+
+        pd.set_option("display.width", 160)
+        pd.set_option("display.max_colwidth", 60)
+        print("environment:", bench.environment())
+        thr, lat = bench.run()
+        print(thr.round(4).to_string(index=False))
+        print("\nsingle-bond quote latency (pandas path):")
+        print(lat.round(3).to_string(index=False))
 
 
 if __name__ == "__main__":
